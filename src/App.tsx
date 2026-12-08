@@ -277,6 +277,44 @@ export default function App() {
                   </div>
                 </div>
 
+                {/* Zero-Messages Diagnostic Notice */}
+                {report.summary.totalMessages === 0 && (
+                  <div
+                    role="alert"
+                    className="bg-white border border-amber-300 rounded-lg p-5 space-y-2.5 text-xs text-slate-700"
+                  >
+                    <div className="flex items-start gap-2.5">
+                      <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                      <div className="space-y-1.5 min-w-0 flex-1">
+                        <p className="font-semibold text-slate-900">
+                          No chat messages could be extracted from {report.inputFile}
+                        </p>
+                        <p className="leading-relaxed text-slate-600">
+                          Detected format:{' '}
+                          <span className="font-mono text-slate-800">
+                            {report.detectedFormat}
+                          </span>
+                          . Supported structures include ShareGPT (
+                          <span className="font-mono">conversations</span> with{' '}
+                          <span className="font-mono">from/value</span>), LMSYS/WildChat (
+                          <span className="font-mono">conversation</span>), OpenAI/HF (
+                          <span className="font-mono">messages</span>,{' '}
+                          <span className="font-mono">dialog</span>,{' '}
+                          <span className="font-mono">utterances</span>,{' '}
+                          <span className="font-mono">turns</span>,{' '}
+                          <span className="font-mono">chat_messages</span>,{' '}
+                          <span className="font-mono">mapping</span>), and prompt/response
+                          or instruction/output pairs.
+                        </p>
+                        <pre className="p-2.5 rounded bg-slate-50 border border-slate-200 font-mono text-[11px] text-slate-600 overflow-x-auto whitespace-pre-wrap break-all">
+                          {loadedSource.content.slice(0, 320).trim()}
+                          {loadedSource.content.length > 320 ? '…' : ''}
+                        </pre>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {/* Parse / Fallback Pricing Warnings */}
                 {report.warnings.length > 0 && (
                   <div

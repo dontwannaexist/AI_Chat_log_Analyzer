@@ -3,41 +3,50 @@ import type { TokenEstimate } from './types.ts';
 // Standard chat-completion framing overhead per message (role + header/delimiter tokens)
 export const DEFAULT_MESSAGE_FRAMING_TOKENS = 4;
 
-// Multi-char operators commonly merged into single BPE tokens
+// Sticky (y-flag) regexes allow O(N) zero-copy scanning without slicing the string.
 const MULTI_CHAR_OPS =
-  /^(?:===|!==|>>>|<<=|>>=|\.\.\.|=>|->|<=|>=|==|!=|&&|\|\||\+=|-=|\*=|\/=|::|<\/|\/>|\/\*\*|\*\/|\/\/|```)/;
+  /===|!==|>>>|<<=|>>=|\.\.\.|=>|->|<=|>=|==|!=|&&|\|\||\+=|-=|\*=|\/=|::|<\/|\/>|\/\*\*|\*\/|\/\/|```/y;
 
-// Matches CJK unified ideographs, Hiragana, Katakana, Hangul
-const CJK_RE = /^[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]+/;
+const CJK_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]+/y;
 
-// Matches ASCII / Latin words (including apostrophe contractions like don't)
-const WORD_RE = /^[A-Za-zÀ-ÖØ-öø-ÿ]+(?:'[A-Za-z]+)?/;
+const WORD_RE = /[A-Za-zÀ-ÖØ-öø-ÿ]+(?:'[A-Za-z]+)?/y;
 
-// Matches numeric runs (including optional decimal/thousands separators)
-const NUMBER_RE = /^\d+(?:[.,]\d+)*/;
+const NUMBER_RE = /\d+(?:[.,]\d+)*/y;
 
-// Matches indentation / newline runs
-const NEWLINE_RE = /^\r?\n+/;
-const INDENT_RE = /^[ \t]{2,}/;
+const NEWLINE_RE = /\r?\n+/y;
+
+const INDENT_RE = /[ \t]{2,}/y;
 
 function estimateWordSubtokens(word: string): number {
   if (word.length <= 6) return 1;
 
   // Split camelCase / PascalCase into sub-identifiers first (common in code)
-  const camelParts = word.split(/(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/);
-  if (camelParts.length > 1) {
-    let total = 0;
-    for (const part of camelParts) {
-      total += part.length <= 6 ? 1 : Math.ceil(part.length / 4.5);
+  let hasCaseBoundary = false;
+  for (let j = 1; j < word.length; j++) {
+    const prev = word.charCodeAt(j - 1);
+    const curr = word.charCodeAt(j);
+    if (prev >= 97 && prev <= 122 && curr >= 65 && curr <= 90) {
+      hasCaseBoundary = true;
+      break;
     }
-    return total;
+  }
+
+  if (hasCaseBoundary) {
+    const camelParts = word.split(/(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/);
+    if (camelParts.length > 1) {
+      let total = 0;
+      for (const part of camelParts) {
+        total += part.length <= 6 ? 1 : Math.ceil(part.length / 4.5);
+      }
+      return total;
+    }
   }
 
   return Math.ceil(word.length / 4.5);
 }
 
 /**
- * Estimates BPE-like token count for a text string without external dependencies.
+ * Estimates BPE-like token count for a text string in O(N) time with zero substring slicing.
  * Accounts for prose words, camelCase/code identifiers, numbers, operators,
  * indentation/newlines, CJK characters, and emoji/non-ASCII UTF-8 bytes.
  */
@@ -46,57 +55,96 @@ export function estimateTextTokens(text: string): number {
 
   let tokens = 0;
   let i = 0;
+  const len = text.length;
 
-  while (i < text.length) {
-    const slice = text.slice(i);
+  while (i < len) {
+    const chCode = text.charCodeAt(i);
 
     // Single spaces before words are typically absorbed by BPE leading-space tokens
-    if (slice[0] === ' ' && slice[1] !== ' ' && slice[1] !== '\t') {
-      i += 1;
-      continue;
+    if (chCode === 32 && i + 1 < len) {
+      const nextCode = text.charCodeAt(i + 1);
+      if (nextCode !== 32 && nextCode !== 9) {
+        i += 1;
+        continue;
+      }
     }
 
-    const nlMatch = NEWLINE_RE.exec(slice);
-    if (nlMatch) {
-      tokens += nlMatch[0].replace(/\r/g, '').length;
-      i += nlMatch[0].length;
-      continue;
+    if (chCode === 10 || chCode === 13) {
+      NEWLINE_RE.lastIndex = i;
+      const nlMatch = NEWLINE_RE.exec(text);
+      if (nlMatch) {
+        const raw = nlMatch[0];
+        let nlCount = 0;
+        for (let k = 0; k < raw.length; k++) {
+          if (raw.charCodeAt(k) === 10) nlCount++;
+        }
+        tokens += Math.max(1, nlCount);
+        i = NEWLINE_RE.lastIndex;
+        continue;
+      }
     }
 
-    const indentMatch = INDENT_RE.exec(slice);
-    if (indentMatch) {
-      tokens += Math.max(1, Math.ceil(indentMatch[0].length / 4));
-      i += indentMatch[0].length;
-      continue;
+    if (chCode === 32 || chCode === 9) {
+      INDENT_RE.lastIndex = i;
+      const indentMatch = INDENT_RE.exec(text);
+      if (indentMatch) {
+        tokens += Math.max(1, Math.ceil(indentMatch[0].length / 4));
+        i = INDENT_RE.lastIndex;
+        continue;
+      }
     }
 
-    const wordMatch = WORD_RE.exec(slice);
-    if (wordMatch) {
-      tokens += estimateWordSubtokens(wordMatch[0]);
-      i += wordMatch[0].length;
-      continue;
+    // Fast path for ASCII letters & Latin extended
+    if (
+      (chCode >= 65 && chCode <= 90) ||
+      (chCode >= 97 && chCode <= 122) ||
+      (chCode >= 192 && chCode <= 255)
+    ) {
+      WORD_RE.lastIndex = i;
+      const wordMatch = WORD_RE.exec(text);
+      if (wordMatch) {
+        tokens += estimateWordSubtokens(wordMatch[0]);
+        i = WORD_RE.lastIndex;
+        continue;
+      }
     }
 
-    const numMatch = NUMBER_RE.exec(slice);
-    if (numMatch) {
-      const digitsOnly = numMatch[0].replace(/[.,]/g, '');
-      const separators = numMatch[0].length - digitsOnly.length;
-      tokens += Math.ceil(digitsOnly.length / 3) + separators;
-      i += numMatch[0].length;
-      continue;
+    // Fast path for digits
+    if (chCode >= 48 && chCode <= 57) {
+      NUMBER_RE.lastIndex = i;
+      const numMatch = NUMBER_RE.exec(text);
+      if (numMatch) {
+        const raw = numMatch[0];
+        let digits = 0;
+        let seps = 0;
+        for (let k = 0; k < raw.length; k++) {
+          const c = raw.charCodeAt(k);
+          if (c >= 48 && c <= 57) digits++;
+          else seps++;
+        }
+        tokens += Math.ceil(digits / 3) + seps;
+        i = NUMBER_RE.lastIndex;
+        continue;
+      }
     }
 
-    const cjkMatch = CJK_RE.exec(slice);
-    if (cjkMatch) {
-      tokens += Math.ceil(cjkMatch[0].length * 1.5);
-      i += cjkMatch[0].length;
-      continue;
+    // CJK characters
+    if (chCode >= 0x3040) {
+      CJK_RE.lastIndex = i;
+      const cjkMatch = CJK_RE.exec(text);
+      if (cjkMatch) {
+        tokens += Math.ceil(cjkMatch[0].length * 1.5);
+        i = CJK_RE.lastIndex;
+        continue;
+      }
     }
 
-    const opMatch = MULTI_CHAR_OPS.exec(slice);
+    // Multi-char operators
+    MULTI_CHAR_OPS.lastIndex = i;
+    const opMatch = MULTI_CHAR_OPS.exec(text);
     if (opMatch) {
       tokens += 1;
-      i += opMatch[0].length;
+      i = MULTI_CHAR_OPS.lastIndex;
       continue;
     }
 
@@ -141,11 +189,25 @@ export function estimateMessageTokens(
 export function countWords(text: string): number {
   const trimmed = text.trim();
   if (!trimmed) return 0;
-  return trimmed.split(/\s+/).length;
+  let words = 0;
+  let inWord = false;
+  for (let i = 0; i < trimmed.length; i++) {
+    const c = trimmed.charCodeAt(i);
+    const isSpace = c === 32 || c === 9 || c === 10 || c === 13;
+    if (!isSpace && !inWord) {
+      words++;
+      inWord = true;
+    } else if (isSpace) {
+      inWord = false;
+    }
+  }
+  return words;
 }
 
 export function makeExcerpt(text: string, maxLength = 96): string {
-  const singleLine = text.replace(/\s+/g, ' ').trim();
-  if (singleLine.length <= maxLength) return singleLine;
+  // Only scan a bounded prefix so multi-megabyte messages don't allocate huge normalized copies
+  const sample = text.length > maxLength * 4 ? text.slice(0, maxLength * 4) : text;
+  const singleLine = sample.replace(/\s+/g, ' ').trim();
+  if (singleLine.length <= maxLength && text.length <= maxLength * 4) return singleLine;
   return `${singleLine.slice(0, maxLength - 1).trimEnd()}…`;
 }

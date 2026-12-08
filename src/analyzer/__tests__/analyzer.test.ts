@@ -46,6 +46,298 @@ test('parses JSONL with both message records and prompt/response exchange pairs'
   assert.equal(parsed.messages[3].role, 'assistant');
 });
 
+test('parses multi-turn Hugging Face and ShareGPT JSONL schemas with auto-assigned conversation IDs', () => {
+  const input = [
+    // Line 1: ShareGPT conversations with from/value and top-level system prompt
+    JSON.stringify({
+      system: 'You are a concise assistant.',
+      model: 'gpt-4o',
+      conversations: [
+        { from: 'human', value: 'Write a Python script to reverse a list.' },
+        { from: 'gpt', value: 'Use `items[::-1]` or `list(reversed(items))`.' },
+      ],
+    }),
+    // Line 2: HF messages array with model/user roles and explicit id
+    JSON.stringify({
+      id: 'hf-msg-01',
+      messages: [
+        { role: 'user', content: 'Explain closures in JavaScript.' },
+        { role: 'model', content: 'A closure captures variables from its lexical scope.' },
+      ],
+    }),
+    // Line 3: HF dialog array of alternating user/assistant strings
+    JSON.stringify({
+      dialog: [
+        'Translate "Good evening" into Spanish.',
+        'Buenas noches.',
+        'And into French?',
+        'Bonsoir.',
+      ],
+    }),
+    // Line 4: HF utterances array of objects with bot/human roles
+    JSON.stringify({
+      utterances: [
+        { speaker: 'human', utterance: 'Fix this TypeError in my app.' },
+        { speaker: 'bot', utterance: 'Check if the object is null before accessing properties.' },
+      ],
+    }),
+    // Line 5: HF turns array of alternating strings
+    JSON.stringify({
+      turns: ['Brainstorm 3 names for a coffee shop.', '1. Ember Cup 2. Drift Roast 3. Morning Press'],
+    }),
+  ].join('\n');
+
+  const parsed = parseChatLog(input, 'hf-sharegpt.jsonl');
+  assert.equal(parsed.format, 'jsonl');
+  assert.equal(parsed.warnings.length, 0);
+  assert.equal(parsed.messages.length, 13);
+
+  const convs = segmentIntoConversations(parsed.messages, { gapMinutes: 30 });
+  assert.equal(convs.length, 5);
+
+  // Line 1: ShareGPT auto-assigned conv-line-1 with system + human->user + gpt->assistant
+  assert.equal(convs[0].id, 'conv-line-1');
+  assert.deepEqual(
+    convs[0].messages.map((m) => m.role),
+    ['system', 'user', 'assistant'],
+  );
+
+  // Line 2: explicit id preserved, model->assistant normalized
+  assert.equal(convs[1].id, 'hf-msg-01');
+  assert.deepEqual(
+    convs[1].messages.map((m) => m.role),
+    ['user', 'assistant'],
+  );
+
+  // Line 3: alternating strings in dialog
+  assert.equal(convs[2].id, 'conv-line-3');
+  assert.deepEqual(
+    convs[2].messages.map((m) => m.role),
+    ['user', 'assistant', 'user', 'assistant'],
+  );
+
+  // Line 4: utterances with human/bot normalized
+  assert.equal(convs[3].id, 'conv-line-4');
+  assert.deepEqual(
+    convs[3].messages.map((m) => m.role),
+    ['user', 'assistant'],
+  );
+
+  // Line 5: turns alternating strings
+  assert.equal(convs[4].id, 'conv-line-5');
+  assert.deepEqual(
+    convs[4].messages.map((m) => m.role),
+    ['user', 'assistant'],
+  );
+});
+
+test('parses ShareGPT and Hugging Face multi-turn schemas in JSON documents', () => {
+  // Array of ShareGPT + turns objects without explicit IDs
+  const jsonArray = JSON.stringify([
+    {
+      conversations: [
+        { from: 'human', value: 'Summarize this paragraph.' },
+        { from: 'gpt', value: 'Here is a short summary.' },
+      ],
+    },
+    {
+      turns: [
+        { from: 'user', value: 'Draft an email to the team.' },
+        { from: 'assistant', value: 'Subject: Weekly Update...' },
+      ],
+    },
+  ]);
+
+  const parsedArr = parseChatLog(jsonArray, 'sharegpt.json');
+  assert.equal(parsedArr.warnings.length, 0);
+  const convsArr = segmentIntoConversations(parsedArr.messages, { gapMinutes: 30 });
+  assert.equal(convsArr.length, 2);
+  assert.notEqual(convsArr[0].id, convsArr[1].id);
+  assert.deepEqual(
+    convsArr[0].messages.map((m) => m.role),
+    ['user', 'assistant'],
+  );
+
+  // Single root ShareGPT conversation object
+  const singleShareGpt = JSON.stringify({
+    id: 'sg-root',
+    conversations: [
+      { from: 'human', value: 'How does TCP work?' },
+      { from: 'gpt', value: 'TCP provides reliable ordered byte streams.' },
+    ],
+  });
+
+  const parsedSingle = parseChatLog(singleShareGpt, 'single.json');
+  assert.equal(parsedSingle.warnings.length, 0);
+  assert.equal(parsedSingle.messages.length, 2);
+  assert.equal(parsedSingle.messages[0].conversationId, 'sg-root');
+  assert.equal(parsedSingle.messages[0].role, 'user');
+  assert.equal(parsedSingle.messages[1].role, 'assistant');
+});
+
+test('parses real-world datasets: LMSYS/WildChat, Chatbot Arena, ChatGPT mapping, Claude, HF rows, Gradio, MultiWOZ, Alpaca, HH-RLHF, and .json-as-JSONL', () => {
+  // 1. LMSYS / WildChat singular `conversation` + JSONL saved with `.json` extension + UTF-8 BOM
+  const lmsysAsDotJson = `\uFEFF${[
+    JSON.stringify({
+      conversation_id: 'lmsys-1',
+      model: 'gpt-4',
+      conversation: [
+        { role: 'user', content: 'Write a bash script to count lines.' },
+        { role: 'assistant', content: 'Use `wc -l file.txt`.' },
+      ],
+    }),
+    JSON.stringify({
+      question_id: 'arena-1',
+      model_a: 'gpt-4o',
+      model_b: 'claude-3.5-sonnet',
+      conversation_a: [
+        { role: 'user', content: 'Explain DNS.' },
+        { role: 'assistant', content: 'DNS maps domains to IPs.' },
+      ],
+      conversation_b: [
+        { role: 'user', content: 'Explain DNS.' },
+        { role: 'assistant', content: 'Domain Name System resolves hostnames.' },
+      ],
+    }),
+  ].join('\n')}`;
+
+  const parsedLmsys = parseChatLog(lmsysAsDotJson, 'train.json');
+  assert.equal(parsedLmsys.format, 'jsonl');
+  assert.equal(parsedLmsys.messages.length, 6);
+  const lmsysConvs = segmentIntoConversations(parsedLmsys.messages, { gapMinutes: 30 });
+  assert.equal(lmsysConvs.length, 3);
+  assert.equal(lmsysConvs[0].id, 'lmsys-1');
+  assert.equal(lmsysConvs[1].id, 'arena-1-a');
+  assert.equal(lmsysConvs[2].id, 'arena-1-b');
+
+  // 2. OpenAI ChatGPT official export (`mapping` tree)
+  const chatGptExport = JSON.stringify([
+    {
+      id: 'cgpt-1',
+      title: 'Debug SQL',
+      current_node: 'n3',
+      mapping: {
+        n1: { id: 'n1', parent: null, children: ['n2'], message: null },
+        n2: {
+          id: 'n2',
+          parent: 'n1',
+          children: ['n3'],
+          message: {
+            id: 'm1',
+            author: { role: 'user' },
+            create_time: 1700000000,
+            content: { content_type: 'text', parts: ['Fix my SQL JOIN.'] },
+          },
+        },
+        n3: {
+          id: 'n3',
+          parent: 'n2',
+          children: [],
+          message: {
+            id: 'm2',
+            author: { role: 'assistant' },
+            create_time: 1700000010,
+            metadata: { model_slug: 'gpt-4o' },
+            content: { content_type: 'text', parts: ['Use LEFT JOIN ON a.id = b.a_id.'] },
+          },
+        },
+      },
+    },
+  ]);
+
+  const parsedChatGpt = parseChatLog(chatGptExport, 'conversations.json');
+  assert.equal(parsedChatGpt.messages.length, 2);
+  assert.equal(parsedChatGpt.messages[0].role, 'user');
+  assert.equal(parsedChatGpt.messages[1].role, 'assistant');
+  assert.equal(parsedChatGpt.messages[1].model, 'gpt-4o');
+
+  // 3. Anthropic Claude official export (`chat_messages`)
+  const claudeExport = JSON.stringify([
+    {
+      uuid: 'claude-conv-1',
+      chat_messages: [
+        { uuid: 'cm1', sender: 'human', text: 'Summarize this doc.' },
+        {
+          uuid: 'cm2',
+          sender: 'assistant',
+          content: [{ type: 'text', text: 'Here are 3 key points.' }],
+        },
+      ],
+    },
+  ]);
+  const parsedClaude = parseChatLog(claudeExport, 'claude_export.json');
+  assert.equal(parsedClaude.messages.length, 2);
+  assert.equal(parsedClaude.messages[0].conversationId, 'claude-conv-1');
+
+  // 4. Hugging Face Dataset Viewer API (`rows[].row`) + Gradio history pairs + MultiWOZ columnar + Alpaca + HH-RLHF
+  const hfViewer = JSON.stringify({
+    rows: [
+      {
+        row_idx: 0,
+        row: {
+          history: [
+            ['Hi!', 'Hello!'],
+            ['What is 2+2?', '4.'],
+          ],
+        },
+      },
+      {
+        row_idx: 1,
+        row: {
+          turns: {
+            speaker: [0, 1],
+            utterance: ['Book a train to Paris.', 'Sure, what date?'],
+          },
+        },
+      },
+      {
+        row_idx: 2,
+        row: {
+          instruction: 'Translate to German.',
+          input: 'Good morning',
+          output: 'Guten Morgen',
+        },
+      },
+      {
+        row_idx: 3,
+        row: {
+          chosen: '\n\nHuman: How do bees make honey?\n\nAssistant: Bees collect nectar and evaporate water.',
+        },
+      },
+    ],
+  });
+  const parsedHfViewer = parseChatLog(hfViewer, 'hf-rows.json');
+  assert.equal(parsedHfViewer.warnings.length, 0);
+  assert.equal(parsedHfViewer.messages.length, 10);
+  // Gradio history pairs must stay in the same conversation
+  assert.equal(
+    parsedHfViewer.messages[0].conversationId,
+    parsedHfViewer.messages[3].conversationId,
+  );
+  // Alpaca instruction + input combined into user prompt
+  assert.match(parsedHfViewer.messages[6].content, /Translate to German\./);
+  assert.match(parsedHfViewer.messages[6].content, /Good morning/);
+
+  // 5. CSV export containing embedded JSON `conversations` column
+  const csvEmbedded = [
+    'id,model,conversations',
+    '"row-1","gpt-4o","[{""from"":""human"",""value"":""Hello""},{""from"":""gpt"",""value"":""Hi there""}]"',
+  ].join('\n');
+  const parsedCsvEmbedded = parseChatLog(csvEmbedded, 'sharegpt.csv');
+  assert.equal(parsedCsvEmbedded.messages.length, 2);
+  assert.equal(parsedCsvEmbedded.messages[0].conversationId, 'row-1');
+  assert.equal(parsedCsvEmbedded.messages[0].role, 'user');
+  assert.equal(parsedCsvEmbedded.messages[1].role, 'assistant');
+
+  // 6. Tokenizer handles large 100 KB message rapidly in O(N) time
+  const largeText = 'function processOrder(orderId: string) { return orderId.trim(); }\n'.repeat(1600);
+  const startMs = Date.now();
+  const largeTokens = estimateTextTokens(largeText);
+  const elapsedMs = Date.now() - startMs;
+  assert.ok(largeTokens > 10_000);
+  assert.ok(elapsedMs < 500, `tokenizer took too long on 100KB input: ${elapsedMs}ms`);
+});
+
 test('parses CSV with quoted multiline content and prompt/response columns', () => {
   const csv = [
     'timestamp,conversation_id,model,prompt,response',

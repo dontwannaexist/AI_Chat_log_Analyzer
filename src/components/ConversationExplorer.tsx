@@ -31,6 +31,8 @@ function formatShortTime(iso?: string): string {
   return date.toISOString().replace('T', ' ').slice(0, 19);
 }
 
+const PAGE_SIZE = 50;
+
 export function ConversationExplorer({
   conversations,
   billingMode,
@@ -38,6 +40,7 @@ export function ConversationExplorer({
   onSelectCategory,
 }: ConversationExplorerProps) {
   const [searchQuery, setSearchQuery] = useState('');
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() =>
     conversations[0] ? new Set([conversations[0].id]) : new Set(),
   );
@@ -66,6 +69,11 @@ export function ConversationExplorer({
     });
   }, [conversations, selectedCategory, searchQuery]);
 
+  const visibleConversations = useMemo(
+    () => filteredConversations.slice(0, visibleCount),
+    [filteredConversations, visibleCount],
+  );
+
   const toggleConversation = (id: string) => {
     setExpandedIds((prev) => {
       const next = new Set(prev);
@@ -85,7 +93,7 @@ export function ConversationExplorer({
   };
 
   const expandAll = () => {
-    setExpandedIds(new Set(filteredConversations.map((c) => c.id)));
+    setExpandedIds(new Set(visibleConversations.map((c) => c.id)));
   };
 
   const collapseAll = () => {
@@ -185,7 +193,7 @@ export function ConversationExplorer({
         </div>
       ) : (
         <div className="divide-y divide-slate-200">
-          {filteredConversations.map((conv) => {
+          {visibleConversations.map((conv) => {
             const isExpanded = expandedIds.has(conv.id);
             const primaryCost =
               billingMode === 'cumulative' ? conv.cumulativeCostUsd : conv.directCostUsd;
@@ -347,6 +355,32 @@ export function ConversationExplorer({
               </div>
             );
           })}
+          {filteredConversations.length > visibleConversations.length && (
+            <div className="px-5 py-3.5 bg-slate-50/70 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
+              <span className="tabular-nums">
+                Showing {formatInt(visibleConversations.length)} of{' '}
+                {formatInt(filteredConversations.length)} matching conversations
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setVisibleCount((prev) => prev + PAGE_SIZE)}
+                  className="px-3 py-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-medium cursor-pointer whitespace-nowrap"
+                >
+                  Show {Math.min(PAGE_SIZE, filteredConversations.length - visibleConversations.length)} more
+                </button>
+                {filteredConversations.length <= 500 && (
+                  <button
+                    type="button"
+                    onClick={() => setVisibleCount(filteredConversations.length)}
+                    className="px-3 py-1.5 rounded-md text-slate-600 hover:text-slate-900 font-medium cursor-pointer whitespace-nowrap"
+                  >
+                    Show all
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       )}
     </section>

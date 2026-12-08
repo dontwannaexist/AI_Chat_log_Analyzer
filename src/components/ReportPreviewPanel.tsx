@@ -10,19 +10,44 @@ interface ReportPreviewPanelProps {
   onDownload: (format: ReportFormat, compact: boolean) => void;
 }
 
+const MAX_FORMATTED_CONVS = 25;
+const MAX_RAW_PREVIEW_CHARS = 150_000;
+
 export function ReportPreviewPanel({ report, onDownload }: ReportPreviewPanelProps) {
   const [activeTab, setActiveTab] = useState<PreviewTab>('formatted');
   const [compact, setCompact] = useState(false);
   const [copied, setCopied] = useState(false);
 
   const rawText = useMemo(() => {
-    const fmt: ReportFormat = activeTab === 'formatted' ? 'md' : activeTab;
-    return renderReport(report, { format: fmt, compact });
+    if (activeTab === 'formatted') return null;
+    return renderReport(report, { format: activeTab, compact });
   }, [report, activeTab, compact]);
+
+  const truncatedRawPreview = useMemo(() => {
+    if (rawText === null) return null;
+    if (rawText.length <= MAX_RAW_PREVIEW_CHARS) {
+      return { text: rawText, isTruncated: false };
+    }
+    return {
+      text: `${rawText.slice(0, MAX_RAW_PREVIEW_CHARS)}\n\n... [Preview truncated at 150 KB — click Download above for the full report]`,
+      isTruncated: true,
+    };
+  }, [rawText]);
+
+  const previewConversations = useMemo(
+    () => report.conversations.slice(0, MAX_FORMATTED_CONVS),
+    [report.conversations],
+  );
+  const hiddenConversationCount = Math.max(
+    0,
+    report.conversations.length - previewConversations.length,
+  );
 
   const handleCopy = async () => {
     try {
-      await navigator.clipboard.writeText(rawText);
+      const fmt: ReportFormat = activeTab === 'formatted' ? 'md' : activeTab;
+      const textToCopy = rawText ?? renderReport(report, { format: fmt, compact });
+      await navigator.clipboard.writeText(textToCopy);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);
     } catch {
@@ -241,6 +266,12 @@ export function ReportPreviewPanel({ report, onDownload }: ReportPreviewPanelPro
           <div>
             <h4 className="text-xs font-semibold text-slate-900 mb-2.5">
               Conversations Overview
+              {hiddenConversationCount > 0 && (
+                <span className="ml-2 font-normal text-slate-500">
+                  (showing first {previewConversations.length} of{' '}
+                  {formatInt(report.conversations.length)})
+                </span>
+              )}
             </h4>
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-left border-collapse">
@@ -255,7 +286,7 @@ export function ReportPreviewPanel({ report, onDownload }: ReportPreviewPanelPro
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {report.conversations.map((conv) => (
+                  {previewConversations.map((conv) => (
                     <tr key={conv.id}>
                       <td className="py-2 pr-3 font-mono text-slate-900 whitespace-nowrap">
                         {conv.id}
@@ -287,12 +318,12 @@ export function ReportPreviewPanel({ report, onDownload }: ReportPreviewPanelPro
           </div>
 
           {/* Detailed Per-Conversation Messages (unless compact) */}
-          {!compact && report.conversations.length > 0 && (
+          {!compact && previewConversations.length > 0 && (
             <div className="space-y-4">
               <h4 className="text-xs font-semibold text-slate-900">
                 Per-Conversation Message Ledger
               </h4>
-              {report.conversations.map((conv) => (
+              {previewConversations.map((conv) => (
                 <div
                   key={conv.id}
                   className="pt-3 border-t border-slate-200 space-y-2"
@@ -349,6 +380,13 @@ export function ReportPreviewPanel({ report, onDownload }: ReportPreviewPanelPro
                   </div>
                 </div>
               ))}
+              {hiddenConversationCount > 0 && (
+                <p className="pt-2 text-xs text-slate-500">
+                  {formatInt(hiddenConversationCount)} additional conversations omitted
+                  from the inline preview for responsiveness. Use the Download buttons
+                  above to export the complete report.
+                </p>
+              )}
             </div>
           )}
 
@@ -367,7 +405,7 @@ export function ReportPreviewPanel({ report, onDownload }: ReportPreviewPanelPro
         </div>
       ) : (
         <pre className="p-5 max-h-[620px] overflow-auto bg-slate-950 text-slate-100 font-mono text-xs leading-relaxed">
-          {rawText}
+          {truncatedRawPreview?.text ?? ''}
         </pre>
       )}
     </section>

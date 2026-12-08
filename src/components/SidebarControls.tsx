@@ -70,10 +70,22 @@ export function SidebarControls({
 
   const readFile = (file: File) => {
     const lowerName = file.name.toLowerCase();
+    if (lowerName.endsWith('.parquet')) {
+      onUploadError(
+        `"${file.name}" is a binary Parquet file. Export or convert it to .jsonl, .json, or .csv first.`,
+      );
+      return;
+    }
+    if (/\.(gz|zip|tar|bz2|xz|zst)$/.test(lowerName)) {
+      onUploadError(
+        `"${file.name}" is a compressed archive. Decompress it to .jsonl, .json, .csv, or .txt before uploading.`,
+      );
+      return;
+    }
     const hasAcceptedExt = ACCEPTED_EXTENSIONS.some((ext) => lowerName.endsWith(ext));
     if (!hasAcceptedExt) {
       onUploadError(
-        `Unsupported file type "${file.name}". Please upload .jsonl, .json, .csv, .tsv, .txt, or .log.`,
+        `Unsupported file type "${file.name}". Please upload .jsonl, .ndjson, .json, .csv, .tsv, .txt, or .log.`,
       );
       return;
     }
