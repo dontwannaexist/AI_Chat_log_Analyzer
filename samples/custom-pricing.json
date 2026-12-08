@@ -1,0 +1,8 @@
+{
+  "internal-coder-v2": {
+    "displayName": "Internal Coder v2",
+    "provider": "Self-Hosted",
+    "inputPerMillionUsd": 0.45,
+    "outputPerMillionUsd": 1.35
+  }
+}

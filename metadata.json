@@ -1,0 +1,6 @@
+{
+  "name": "AI Chat Log Analyzer",
+  "description": "Batch CLI script that segments AI chat logs into conversations, estimates per-message token usage and costs, classifies prompt intents, and writes structured reports.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
